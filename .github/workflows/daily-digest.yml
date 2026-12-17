@@ -1,9 +1,9 @@
-name: AI Daily Digest
+name: AI Weekly Digest
 
 on:
   schedule:
-    # UTC 23:39 = 北京时间 7:39
-    - cron: '39 23 * * *'
+    # UTC 01:17 Saturday = 北京时间周六 09:17
+    - cron: '17 1 * * 6'
   workflow_dispatch:
 
 jobs:
@@ -41,7 +41,7 @@ jobs:
             sleep 2
           done
 
-      - name: Generate daily digest
+      - name: Generate weekly digest
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           OPENAI_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
@@ -52,12 +52,12 @@ jobs:
         run: |
           mkdir -p digests
           bun scripts/digest.ts \
-            --hours 24 \
-            --top-n 15 \
+            --hours 192 \
+            --top-n 30 \
             --lang zh \
-            --output "digests/digest-$(TZ=Asia/Shanghai date +%Y%m%d).md"
+            --output "digests/weekly-$(TZ=Asia/Shanghai date +%Y%m%d).md"
 
-      - name: Commit and push digest
+      - name: Commit and push weekly digest
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
@@ -65,21 +65,21 @@ jobs:
           if git diff --staged --quiet; then
             echo "No new digest to commit"
           else
-            git commit -m "📰 Daily digest $(TZ=Asia/Shanghai date +%Y-%m-%d)"
+            git commit -m "📰 Weekly digest $(TZ=Asia/Shanghai date +%Y-%m-%d)"
             git push
           fi
 
-      - name: Push to WeChat via ServerChan
+      - name: Push weekly digest to WeChat via ServerChan
         if: success()
         run: |
-          DIGEST_FILE="digests/digest-$(TZ=Asia/Shanghai date +%Y%m%d).md"
+          DIGEST_FILE="digests/weekly-$(TZ=Asia/Shanghai date +%Y%m%d).md"
           if [ ! -f "$DIGEST_FILE" ]; then
             echo "No digest file found, skipping push"
             exit 0
           fi
 
           # Extract highlights and top 5 articles for WeChat message
-          TITLE="📰 AI 每日精选 $(TZ=Asia/Shanghai date +%Y-%m-%d)"
+          TITLE="📰 AI 每周精选 $(TZ=Asia/Shanghai date +%Y-%m-%d)"
           DESP=$(awk '
             /^## 📝 今日看点/{found=1; next}
             /^## 🏆 今日必读/{found=1; next}
@@ -90,7 +90,7 @@ jobs:
           DESP="${DESP}
 
           ---
-          [📄 查看完整日报](https://github.com/${{ github.repository }}/blob/main/${DIGEST_FILE})"
+          [📄 查看完整周报](https://github.com/${{ github.repository }}/blob/main/${DIGEST_FILE})"
 
           curl -sf "https://sctapi.ftqq.com/${{ secrets.SERVERCHAN_KEY }}.send" \
             -d "title=${TITLE}" \
