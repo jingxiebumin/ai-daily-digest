@@ -10,6 +10,11 @@ const GEMINI_API_URL = 'https://generativelanguage.googleapis.com/v1beta/models/
 const OPENAI_DEFAULT_API_BASE = 'https://api.openai.com/v1';
 const OPENAI_DEFAULT_MODEL = 'gpt-4o-mini';
 const DEEPSEEK_DEFAULT_MODEL = 'deepseek-flash';
+const DL_DEFAULT_API_BASE = 'https://api.dl.new/v1';
+const DL_DEFAULT_MODEL = 'deepseek/deepseek-v4.1-flash-1214';
+const AI_REQUEST_TIMEOUT_MS = 120_000;
+let totalPromptTokens = 0;
+let totalCompletionTokens = 0;
 const FEED_FETCH_TIMEOUT_MS = 15_000;
 const FEED_CONCURRENCY = 10;
 const GEMINI_BATCH_SIZE = 10;
@@ -736,6 +741,7 @@ async function callOpenAICompatible(
       temperature: 0.3,
       top_p: 0.8,
     }),
+    signal: AbortSignal.timeout(AI_REQUEST_TIMEOUT_MS),
   });
 
   if (!response.ok) {
@@ -744,12 +750,16 @@ async function callOpenAICompatible(
   }
 
   const data = await response.json() as {
+    usage?: { prompt_tokens?: number; completion_tokens?: number };
     choices?: Array<{
       message?: {
         content?: string | Array<{ type?: string; text?: string }>;
       };
     }>;
   };
+
+  totalPromptTokens += data.usage?.prompt_tokens ?? 0;
+  totalCompletionTokens += data.usage?.completion_tokens ?? 0;
 
   const content = data.choices?.[0]?.message?.content;
   if (typeof content === 'string') return content;
@@ -826,49 +836,54 @@ async function enrichArticlesWithSearch<T extends Article>(articles: T[], apiKey
   return enriched;
 }
 
-function createAIClient(config: {
+export function createAIClient(config: {
   geminiApiKey?: string;
   openaiApiKey?: string;
   openaiApiBase?: string;
   openaiModel?: string;
+  dlApiKey?: string;
+  dlApiBase?: string;
+  dlModel?: string;
+  providerOrder?: string;
 }): AIClient {
-  const state = {
-    geminiApiKey: config.geminiApiKey?.trim() || '',
-    openaiApiKey: config.openaiApiKey?.trim() || '',
-    openaiApiBase: (config.openaiApiBase?.trim() || OPENAI_DEFAULT_API_BASE).replace(/\/+$/, ''),
-    openaiModel: config.openaiModel?.trim() || '',
-    geminiEnabled: Boolean(config.geminiApiKey?.trim()),
-    fallbackLogged: false,
+  type Provider = { name: string; model: string; call(prompt: string): Promise<string> };
+  const openaiKey = config.openaiApiKey?.trim() || '';
+  const openaiBase = (config.openaiApiBase?.trim() || OPENAI_DEFAULT_API_BASE).replace(/\/+$/, '');
+  const openaiModel = config.openaiModel?.trim() || inferOpenAIModel(openaiBase);
+  const dlKey = config.dlApiKey?.trim() || '';
+  const dlBase = (config.dlApiBase?.trim() || DL_DEFAULT_API_BASE).replace(/\/+$/, '');
+  const dlModel = config.dlModel?.trim() || DL_DEFAULT_MODEL;
+  const providers: Record<string, Provider | undefined> = {
+    dl: dlKey ? { name: 'dl', model: dlModel, call: prompt => callOpenAICompatible(prompt, dlKey, dlBase, dlModel) } : undefined,
+    openai: openaiKey ? { name: 'openai', model: openaiModel, call: prompt => callOpenAICompatible(prompt, openaiKey, openaiBase, openaiModel) } : undefined,
+    gemini: config.geminiApiKey?.trim() ? { name: 'gemini', model: 'gemini-2.0-flash', call: prompt => callGemini(prompt, config.geminiApiKey!.trim()) } : undefined,
   };
-
-  if (!state.openaiModel) {
-    state.openaiModel = inferOpenAIModel(state.openaiApiBase);
-  }
-
+  const requestedOrder = (config.providerOrder ?? process.env.AI_PROVIDER_ORDER ?? 'dl,openai')
+    .split(',').map(provider => provider.trim().toLowerCase()).filter(Boolean);
+  const order = [...new Set(requestedOrder)].filter(name => providers[name]);
+  console.log(`[digest] AI provider order: ${order.map(name => `${name} (model=${providers[name]!.model})`).join(' -> ') || '(none configured)'}`);
+  let activeIndex = 0;
+  const failures: string[] = [];
   return {
     async call(prompt: string): Promise<string> {
-      if (state.geminiEnabled && state.geminiApiKey) {
+      while (activeIndex < order.length) {
+        const provider = providers[order[activeIndex]!]!;
         try {
-          return await callGemini(prompt, state.geminiApiKey);
+          const result = await provider.call(prompt);
+          if (!result.trim()) throw new Error('empty response');
+          return result;
         } catch (error) {
-          if (state.openaiApiKey) {
-            if (!state.fallbackLogged) {
-              const reason = error instanceof Error ? error.message : String(error);
-              console.warn(`[digest] Gemini failed, switching to OpenAI-compatible fallback (${state.openaiApiBase}, model=${state.openaiModel}). Reason: ${reason}`);
-              state.fallbackLogged = true;
-            }
-            state.geminiEnabled = false;
-            return callOpenAICompatible(prompt, state.openaiApiKey, state.openaiApiBase, state.openaiModel);
+          let reason = error instanceof Error ? error.message : String(error);
+          for (const key of [openaiKey, dlKey, config.geminiApiKey?.trim() || '']) {
+            if (key) reason = reason.replaceAll(key, '[redacted]');
           }
-          throw error;
+          failures.push(`${provider.name}: ${reason}`);
+          const next = providers[order[activeIndex + 1]!];
+          if (next) console.warn(`[digest] Provider switch ${provider.name} -> ${next.name}: ${reason}`);
+          activeIndex++;
         }
       }
-
-      if (state.openaiApiKey) {
-        return callOpenAICompatible(prompt, state.openaiApiKey, state.openaiApiBase, state.openaiModel);
-      }
-
-      throw new Error('No AI API key configured. Set GEMINI_API_KEY and/or OPENAI_API_KEY.');
+      throw new Error(`All AI providers failed: ${failures.join('; ') || 'no configured provider has an API key'}`);
     },
   };
 }
@@ -1454,10 +1469,14 @@ Options:
   --help          Show this help
 
 Environment:
-  GEMINI_API_KEY   Optional but recommended. Get one at https://aistudio.google.com/apikey
-  OPENAI_API_KEY   Optional fallback key for OpenAI-compatible APIs
-  OPENAI_API_BASE  Optional fallback base URL (default: https://api.openai.com/v1)
-  OPENAI_MODEL     Optional model override (default: deepseek-flash for DeepSeek base, else gpt-4o-mini)
+  GEMINI_API_KEY   Optional; attempted only when gemini is in AI_PROVIDER_ORDER
+  DL_API_KEY       Optional primary key for dl.new
+  DL_API_BASE      dl.new API base (default: https://api.dl.new/v1)
+  DL_MODEL         dl.new model (default: deepseek/deepseek-v4.1-flash-1214)
+  AI_PROVIDER_ORDER Comma-separated provider order (default: dl,openai; missing keys are skipped)
+  OPENAI_API_KEY   Optional official DeepSeek fallback key
+  OPENAI_API_BASE  Official fallback base URL (default: https://api.openai.com/v1)
+  OPENAI_MODEL     Official fallback model (default: deepseek-flash for DeepSeek base, else gpt-4o-mini)
   RSSHUB_BASE_URL  RSSHub instance URL for X/Twitter feeds (default: https://rsshub.app)
   X_ACCOUNTS       Comma-separated X/Twitter accounts to follow (e.g. karpathy,sama,ylecun)
 
@@ -1491,12 +1510,16 @@ async function main(): Promise<void> {
   }
   
   const geminiApiKey = process.env.GEMINI_API_KEY;
+  const dlApiKey = process.env.DL_API_KEY;
+  const dlApiBase = process.env.DL_API_BASE;
+  const dlModel = process.env.DL_MODEL;
+  const providerOrder = process.env.AI_PROVIDER_ORDER;
   const openaiApiKey = process.env.OPENAI_API_KEY;
   const openaiApiBase = process.env.OPENAI_API_BASE;
   const openaiModel = process.env.OPENAI_MODEL;
 
-  if (!geminiApiKey && !openaiApiKey) {
-    console.error('[digest] Error: Missing API key. Set GEMINI_API_KEY and/or OPENAI_API_KEY.');
+  if (!geminiApiKey && !openaiApiKey && !dlApiKey) {
+    console.error('[digest] Error: Missing API key. Set DL_API_KEY, OPENAI_API_KEY, and/or GEMINI_API_KEY.');
     console.error('[digest] Gemini key: https://aistudio.google.com/apikey');
     process.exit(1);
   }
@@ -1506,6 +1529,10 @@ async function main(): Promise<void> {
     openaiApiKey,
     openaiApiBase,
     openaiModel,
+    dlApiKey,
+    dlApiBase,
+    dlModel,
+    providerOrder,
   });
   
   if (!outputPath) {
@@ -1518,12 +1545,6 @@ async function main(): Promise<void> {
   console.log(`[digest] Top N: ${topN}`);
   console.log(`[digest] Language: ${lang}`);
   console.log(`[digest] Output: ${outputPath}`);
-  console.log(`[digest] AI provider: ${geminiApiKey ? 'Gemini (primary)' : 'OpenAI-compatible (primary)'}`);
-  if (openaiApiKey) {
-    const resolvedBase = (openaiApiBase?.trim() || OPENAI_DEFAULT_API_BASE).replace(/\/+$/, '');
-    const resolvedModel = openaiModel?.trim() || inferOpenAIModel(resolvedBase);
-    console.log(`[digest] Fallback: ${resolvedBase} (model=${resolvedModel})`);
-  }
   console.log('');
 
   const xFeeds = buildXFeeds();
@@ -1574,7 +1595,7 @@ async function main(): Promise<void> {
   console.log(`[digest] Top ${topN} articles selected (score range: ${topArticles[topArticles.length - 1]?.totalScore || 0} - ${topArticles[0]?.totalScore || 0})`);
   
   console.log(`[digest] Step 4/5: Generating AI summaries...`);
-  const searchEnabled = Boolean(openaiApiKey && (openaiApiBase || '').toLowerCase().includes('deepseek'));
+  const searchEnabled = Boolean(openaiApiKey);
   const summaryArticles = searchEnabled
     ? await enrichArticlesWithSearch(topArticles, openaiApiKey!)
     : topArticles;
@@ -1640,6 +1661,9 @@ async function main(): Promise<void> {
   console.log(`[digest] ✅ Done!`);
   console.log(`[digest] 📁 Report: ${outputPath}`);
   console.log(`[digest] 📊 Stats: ${successfulSources.size} sources → ${allArticles.length} articles → ${recentArticles.length} recent → ${finalArticles.length} selected`);
+  if (totalPromptTokens || totalCompletionTokens) {
+    console.log(`[digest] AI usage: ${totalPromptTokens} prompt tokens, ${totalCompletionTokens} completion tokens`);
+  }
   
   if (finalArticles.length > 0) {
     console.log('');
@@ -1652,7 +1676,7 @@ async function main(): Promise<void> {
   }
 }
 
-await main().catch((err) => {
+if (import.meta.main) await main().catch((err) => {
   console.error(`[digest] Fatal error: ${err instanceof Error ? err.message : String(err)}`);
   process.exit(1);
 });

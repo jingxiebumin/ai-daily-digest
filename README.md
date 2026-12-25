@@ -1,13 +1,13 @@
 # AI Daily Digest
 
-每天自动从 **技术博客**、**X/Twitter**、**Hacker News**、**Reddit**、**Product Hunt**、**Lobste.rs** 抓取最新内容，融合 **ClawFeed 日报** 和 **GitHub Trending** 热门项目，通过 **DeepSeek AI** 智能评分、分类和摘要，并用网页搜索补充精选文章上下文，生成结构化的中文每日技术精选日报并自动推送到微信。
+每周自动从 **技术博客**、**X/Twitter**、**Hacker News**、**Reddit**、**Product Hunt**、**Lobste.rs** 抓取最新内容，融合 **ClawFeed 日报** 和 **GitHub Trending** 热门项目，通过 AI 智能评分、分类和摘要，并用官方 DeepSeek 网页搜索补充精选文章上下文，生成结构化中文技术周报并自动推送到微信。
 
 ## 它能做什么
 
 - **多源聚合** — 订阅 114 个 RSS 源（技术博客 + HN + Reddit + Product Hunt + Lobste.rs）加上 30 个 X/Twitter 技术账号
 - **ClawFeed 日报** — 聚合 AI 驱动的多源新闻日报，包含头条、精选 Top 10、推荐关注
 - **GitHub Trending** — 每日热门开源项目（全语言 + Python），AI 相关项目自动标记
-- **AI 智能评分** — 使用 DeepSeek 从相关性、质量、时效性三个维度（各 1-10 分）对每篇文章打分
+- **AI 智能评分** — 使用 dl.new 主模型、官方 DeepSeek 兜底，从相关性、质量、时效性三个维度（各 1-10 分）对每篇文章打分
 - **自动分类** — 将文章归入 AI/ML、安全、工程、工具/开源、观点/讨论、其他 六大分类
 - **中文摘要** — 为每篇英文文章生成中文标题、4-6 句摘要和推荐理由
 - **趋势洞察** — AI 生成当日宏观技术趋势总结
@@ -20,8 +20,8 @@
 ```
 RSS Feeds (114个源)    ──┐
 X/Twitter (30个账号)   ──┤
-                         ├──→ 抓取文章 → 时间过滤 → AI 评分 → 选取 Top N → AI 摘要 ──┐
-ClawFeed 日报          ──┤                                                              ├──→ 生成日报 → 推送
+                         ├──→ 抓取文章 → 时间过滤 → dl.new 主模型 / 官方 DeepSeek 兜底 → AI 摘要 ──┐
+ClawFeed 日报          ──┤                                                              ├──→ 生成周报 → 推送
 GitHub Trending        ──┘                                                              ┘
 ```
 
@@ -32,12 +32,12 @@ GitHub Trending        ──┘                                                
 3. **评分** — DeepSeek 分批评估（10 篇/批），三维度打分 + 自动分类 + 关键词提取
 4. **精选** — 按总分排序，选取 Top 15
 5. **摘要** — 为精选文章生成中文标题、摘要和推荐理由，并生成当日趋势分析
-6. **输出** — 渲染为结构化 Markdown 日报，保存到 `digests/` 目录
+6. **输出** — 渲染为结构化 Markdown 周报，保存到 `digests/` 目录
 7. **推送** — 自动提交到 GitHub 并推送摘要到微信
 
-## 日报结构
+## 周报结构
 
-每份日报包含：
+每份周报包含：
 
 - **信源说明 + 栏目导航** — 头部展示信源概览和本期内容目录
 - **今日看点** — 3-5 句宏观趋势总结
@@ -48,7 +48,7 @@ GitHub Trending        ──┘                                                
 - **Design & Generative AI** — 设计与生成式 AI 专题（生成式 UI / 图片 / 世界模型 / 视频）
 - **数据概览** — 来源数、文章数统计表 + 可视化图表
 
-> 查看历史日报：[`digests/`](./digests/) 目录
+> 查看历史周报：[`digests/`](./digests/) 目录
 
 ## 数据源
 
@@ -127,6 +127,8 @@ simonwillison.net · jeffgeerling.com · seangoedecke.com · krebsonsecurity.com
 | 自动化 | GitHub Actions |
 | 微信推送 | [Server酱](https://sct.ftqq.com/) |
 
+AI 调用默认按 `dl,openai` 顺序尝试。`dl` 使用 dl.new 的 OpenAI 兼容接口，失败后切换到 `openai` 配置的官方 DeepSeek。切换后本次运行后续请求持续使用成功的 provider。网页搜索补充材料始终通过 `OPENAI_API_KEY` 调用官方 DeepSeek Search，与聊天 provider 解耦。Gemini 通道代码保留，但默认顺序不包含 Gemini，workflow 未配置 Gemini Key。
+
 ## 快速开始
 
 ### 本地运行
@@ -135,7 +137,7 @@ simonwillison.net · jeffgeerling.com · seangoedecke.com · krebsonsecurity.com
 # 安装 Bun（如未安装）
 curl -fsSL https://bun.sh/install | bash
 
-# 使用 DeepSeek 运行（模型由 DeepSeek API 的 deepseek-flash ID 提供）
+# 使用官方 DeepSeek 运行
 OPENAI_API_KEY=your-key \
 OPENAI_API_BASE=https://api.deepseek.com/v1 \
 OPENAI_MODEL=deepseek-flash \
@@ -153,7 +155,20 @@ OPENAI_MODEL=deepseek-flash \
 | `--hours <n>` | 抓取最近 N 小时的文章 | `48` |
 | `--top-n <n>` | 精选文章数量 | `15` |
 | `--lang <lang>` | 摘要语言（`zh` / `en`） | `zh` |
-| `--output <path>` | 输出文件路径 | `./digest-YYYYMMDD.md` |
+| `--output <path>` | 输出文件路径 | `./weekly-YYYYMMDD.md` |
+
+### AI 环境变量
+
+| 变量 | 说明 | 默认值 |
+|------|------|--------|
+| `DL_API_KEY` | dl.new 主 provider Key，可选 | 未配置时跳过 dl |
+| `DL_API_BASE` | dl.new OpenAI 兼容 API 地址 | `https://api.dl.new/v1` |
+| `DL_MODEL` | dl.new 模型名 | `deepseek/deepseek-v4.1-flash-1214` |
+| `AI_PROVIDER_ORDER` | provider 尝试顺序，逗号分隔，可包含 `dl`、`openai`、`gemini` | `dl,openai` |
+| `OPENAI_API_KEY` | 官方 DeepSeek Key，用于聊天兜底和 Search | 无 |
+| `OPENAI_API_BASE` | 官方 DeepSeek 聊天 API 地址 | `https://api.openai.com/v1` |
+| `OPENAI_MODEL` | 官方兼容接口模型名 | DeepSeek base 时为 `deepseek-flash` |
+| `GEMINI_API_KEY` | 可选 Gemini Key，需加入 provider 顺序才会尝试 | 无 |
 
 ### GitHub Actions 自动部署
 
@@ -169,7 +184,15 @@ Fork 本仓库后，在 **Settings → Secrets and variables → Actions** 中�
 
 | Secret | 说明 |
 |--------|------|
-| `GEMINI_API_KEY` | 可选；配置后 Gemini 优先，DeepSeek 作为备用 |
+| `DL_API_KEY` | dl.new 主 provider Key。删除此 Secret 会自动使用官方 DeepSeek 兜底 |
+
+删除 `DL_API_KEY` Secret 后 workflow 会使用官方 DeepSeek。手动运行时也可设置 `AI_PROVIDER_ORDER=openai` 强制只走官方 DeepSeek。当前 workflow 默认 provider 顺序为 `dl,openai`。
+
+**Secrets（可选）：**
+
+| Secret | 说明 |
+|--------|------|
+| `GEMINI_API_KEY` | 可选；仅当 `AI_PROVIDER_ORDER` 包含 gemini 时参与调用 |
 | `X_AUTH_TOKEN` | X/Twitter 认证 Token，用于抓取 X 动态 |
 | `X_CT0` | X/Twitter CSRF Token |
 | `SERVERCHAN_KEY` | Server酱 Key，用于微信推送 |
@@ -180,13 +203,13 @@ Fork 本仓库后，在 **Settings → Secrets and variables → Actions** 中�
 |----------|------|
 | `X_ACCOUNTS` | 要关注的 X 账号列表（逗号分隔） |
 
-配置完成后，GitHub Actions 会在每天**北京时间 7:39** 自动运行，也可在 Actions 页面手动触发。
+配置完成后，GitHub Actions 会在每周六**北京时间 9:17** 自动运行，也可在 Actions 页面手动触发。
 
-DeepSeek Search 会对精选文章逐篇搜索，每篇最多返回 3 条结果，并将高相关材料交给摘要模型。Search API 按成功请求次数计费（当前文档价格为每 1,000 次成功请求 5 元）；15 篇精选的单次日报最多产生 15 次 Search 请求。Search 失败时日报仍使用 RSS 原始内容继续生成。工作流使用 `deepseek-flash` 作为 API 模型 ID，该 ID 当前由 DeepSeek-V4.1-Flash-1017 提供服务。
+DeepSeek Search 会对精选文章逐篇搜索，每篇最多返回 3 条结果，并将高相关材料交给摘要模型。搜索只使用 `DEEPSEEK_API_KEY` 对应的官方 DeepSeek Key，不会使用 dl.new Key。Search 失败时周报仍使用 RSS 原始内容继续生成。聊天优先使用 dl.new 默认模型，失败后使用官方 DeepSeek 的 `deepseek-flash`。
 
-## 日报存放
+## 周报存放
 
-所有日报保存在 `digests/` 目录下，文件名格式 `digest-YYYYMMDD.md`。
+所有周报保存在 `digests/` 目录下，文件名格式 `weekly-YYYYMMDD.md`。
 
 ## 自定义
 
